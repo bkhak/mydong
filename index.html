@@ -12,9 +12,12 @@
 <link rel="apple-touch-icon" href="">
 <link rel="icon" href="">
 <style>
-html,body{margin:0;height:100%;background:#0b1530;color:#fff;font:16px/1.5 system-ui,-apple-system,"Apple SD Gothic Neo",sans-serif}
+html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;background:#0b1530;color:#fff;font:16px/1.5 system-ui,-apple-system,"Apple SD Gothic Neo",sans-serif}
 #probe{position:fixed;top:0;left:0;width:0;height:0;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);visibility:hidden}
-#app{position:fixed;inset:0;width:100%;height:100%;border:0;display:none;background:#0b1530}
+#app{position:fixed;top:0;left:0;width:100%;height:100vh;border:0;display:none;background:#f4f1ec}
+/* 앱 화면이 열린 뒤에는 바깥 바탕을 앱 아래쪽 색과 맞춰 틈이 보여도 티 나지 않게 */
+body.on{background:#f4f1ec}
+@media (prefers-color-scheme:dark){body.on,#app{background:#121418}}
 #gate{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;box-sizing:border-box;text-align:center}
 #gate img{width:84px;height:84px;border-radius:20px;box-shadow:0 6px 20px rgba(0,0,0,.35)}
 #gate h1{font-size:20px;margin:0}
@@ -116,6 +119,22 @@ function insets() {
   return { top: Math.round(parseFloat(cs.paddingTop) || 0), bottom: Math.round(parseFloat(cs.paddingBottom) || 0) };
 }
 
+/* 홈 화면 앱(standalone)에서 iOS가 창 높이를 홈 막대만큼 작게 알려 주는 경우가 있어
+   화면 전체 높이로 맞춥니다. 키보드가 올라온 동안에는 보이는 높이를 따릅니다. */
+const STANDALONE = !!(navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches));
+let kbd = false;
+function fit() {
+  const f = $('#app');
+  const vv = window.visualViewport ? Math.round(window.visualViewport.height) : 0;
+  let h = Math.max(window.innerHeight, document.documentElement.clientHeight, vv);
+  if (STANDALONE && !kbd) {
+    const portrait = window.innerWidth < window.innerHeight;
+    const full = portrait ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height);
+    if (full > h && full - h <= 120) h = full;
+  }
+  if (kbd && vv) h = vv;
+  f.style.height = h + 'px';
+}
 let frameWin = null;
 function sendInsets() {
   const i = insets();
@@ -132,10 +151,14 @@ window.addEventListener('message', e => {
   if (!d || typeof d !== 'object' || !d.mydong) return;
   if (d.mydong === 'hello') { frameWin = e.source; sendInsets(); }
   else if (d.mydong === 'app') applyApp(d.app, true);
-  else if (d.mydong === 'blur') { window.scrollTo(0, 0); setTimeout(sendInsets, 300); }
+  else if (d.mydong === 'focus') { kbd = true; }
+  else if (d.mydong === 'blur') { kbd = false; window.scrollTo(0, 0); setTimeout(() => { fit(); sendInsets(); }, 300); }
 });
-window.addEventListener('resize', () => setTimeout(sendInsets, 200));
-window.addEventListener('orientationchange', () => setTimeout(sendInsets, 400));
+const refit = () => setTimeout(() => { fit(); sendInsets(); }, 200);
+window.addEventListener('resize', refit);
+window.addEventListener('orientationchange', () => setTimeout(refit, 300));
+window.addEventListener('pageshow', refit);
+if (window.visualViewport) window.visualViewport.addEventListener('resize', () => { if (!kbd) refit(); else fit(); });
 
 async function refreshApp(key) {                 // 시트에 저장된 이름·아이콘을 다시 받아옴
   try {
@@ -158,6 +181,8 @@ function openApp(key) {
   const i = insets();
   $('#gate').classList.add('hide');
   const f = $('#app');
+  document.body.classList.add('on');
+  fit();
   f.src = CONFIG.EXEC_URL + '?k=' + encodeURIComponent(key) + '&sat=' + i.top + '&sab=' + i.bottom;
   f.style.display = 'block';
 }
