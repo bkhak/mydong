@@ -357,6 +357,7 @@ let SNAPD = { v: 1, k: API ? API.id : '', at: 0, d: {} }, FAILED = false;
 function snapPut(k, d) {
   if (!API) return;
   if (k === 'board') SNAPD.at = Date.now();
+  SNAPD.t = SNAPD.t || {}; SNAPD.t[k] = Date.now();
   if (d) SNAPD.d[k] = d; else delete SNAPD.d[k];
   try { localStorage.setItem(SNAP, JSON.stringify(SNAPD)); } catch (e) { dropSnap(); }
 }
@@ -384,8 +385,10 @@ function showSnap() {
   try {
     const s = JSON.parse(localStorage.getItem(SNAP) || 'null');
     if (!s || s.v !== 1 || s.k !== API.id || !s.d || !s.d.board || !Array.isArray(s.d.board.units)) return;
-    SNAPD = s; DATA = s.d.board; NEWD = s.d.new || null; REDEV = s.d.redev || null; CMP = s.d.cmp || null; TREND = s.d.trend || null;
-    ['board', 'new', 'redev', 'cmp', 'trend'].forEach(k => { if (s.d[k]) STALE[k] = true; });
+    SNAPD = s; DATA = s.d.board; NEWD = s.d.new || null; REDEV = s.d.redev || null; TREND = s.d.trend || null;
+    if (s.d.cmp) { s.d.cmp1 = s.d.cmp1 || s.d.cmp; delete s.d.cmp; }     // v1.10 저장본 이어 쓰기
+    CMP = s.d.cmp1 || null;
+    ['board', 'new', 'redev', 'trend'].forEach(k => { if (s.d[k]) STALE[k] = true; }); STALE.cmp = !!CMP;
     renderAll(); renderNew(); renderRedev(); if (CMP) renderCompare(true);
     goTab(); API.mark('shown');
   } catch (e) {                                  // 저장본이 깨졌으면 버리고 새로 받기
@@ -400,7 +403,7 @@ function showTab(tab) {
   document.querySelectorAll('nav button').forEach(x => { x.classList.toggle('on', x.dataset.tab === tab); x.setAttribute('aria-current', x.dataset.tab === tab ? 'page' : 'false'); });
   $('#gear').classList.toggle('on', tab === 'info');
   TABS.forEach(t => $('#tab-' + t).hidden = t !== tab);
-  if (['price', 'trend', 'people'].indexOf(tab) >= 0 && (!CMP || STALE.cmp)) loadCompare();
+  if (['price', 'trend', 'people'].indexOf(tab) >= 0 && (!CMP || STALE.cmp || (API && !TREND))) checkStats();
   if (tab === 'info') loadOps();
   subtitle();
   window.scrollTo(0, 0);
@@ -417,7 +420,7 @@ function load() {
     if (same) subtitle(); else { renderAll(); reopenUnit(); }
     if (API) { API.mark('fresh'); try { window.top.postMessage({ mydong: 'app', app: d.app }, location.origin); } catch (er) {} }   // 이름·아이콘을 시작 페이지에 알림
     loadNew(); loadRedev(); goTab();
-    if (CMP && STALE.cmp && ['price', 'trend', 'people'].some(x => !$('#tab-' + x).hidden) && CMP_FAIL) loadCompare();
+    if (API) checkStats();
   }).catch(e => {
     if (e.auth) dropSnap();
     if (DATA && !e.auth) { if (STALE.board) FAILED = true; subtitle(); return; }     // 연결이 안 되면 지난 화면을 그대로 둠
@@ -426,10 +429,25 @@ function load() {
     if ($('#again')) $('#again').onclick = () => { $('#tab-board').innerHTML = '<div class="scene"><div class="loading">건물을 그리는 중…</div></div>'; load(); };
   });
 }
-/* 기록 저장·삭제 뒤: 배치도는 받은 값으로 바꾸고 통계는 다시 계산하게 비움 */
+/* 기록 저장·삭제 뒤: 배치도는 받은 값으로 바꾸고, 통계는 지난 값을 보여 둔 채 뒤에서 다시 계산 */
+let statT = 0;
 function saved(d) {
-  const wait = CMP_BUSY; DATA = take('board', d); CMP = take('cmp', null); TREND = take('trend', null); CMP_BUSY = false; renderAll();
-  if (wait && API) loadCompare();
+  DATA = take('board', d);
+  if (!API) { CMP = TREND = null; renderAll(); return; }
+  SEQ.cmp = (SEQ.cmp || 0) + 1; SEQ.trend = (SEQ.trend || 0) + 1; CMP_BUSY = TREND_BUSY = false;       // 저장 전에 보낸 통계 요청의 응답은 버림
+  STALE.cmp = !!CMP; STALE.trend = !!TREND; renderAll();
+  clearTimeout(statT); statT = setTimeout(checkStats, 3000);                                          // 여러 건을 이어서 저장하면 마지막에 한 번만
+}
+/* 통계(시세·동향·주민)를 다시 받아야 하는지 확인 (v1.11)
+ * 서버가 배치도와 함께 보낸 통계 버전(statVer)이 저장해 둔 통계의 버전과 같으면 바뀐 값이 없는 것 → 다시 계산하지 않음.
+ * 버전이 다르거나 저장한 지 하루가 지났으면 지난 통계를 보여 둔 채 뒤에서 받음. 앱을 열 때 미리 확인하므로 탭을 처음 눌러도 기다리지 않음 */
+function sameStat(d, k) { return !!(d && DATA && DATA.statVer && d.ver === DATA.statVer && Date.now() - ((SNAPD.t || {})[k] || 0) < 864e5); }
+function checkStats() {
+  if (!API) { loadCompare(); return; }
+  if (STALE.board && !FAILED && CMP) return;                  // 배치도의 최신 버전을 받은 뒤 다시 확인
+  if (sameStat(CMP, 'cmp' + CMP_YEARS)) STALE.cmp = false; else if (!CMP_BUSY) { loadCompare(); return; }
+  if (sameStat(TREND, 'trend')) STALE.trend = false; else if (!CMP_BUSY && !TREND_BUSY) loadTrend();
+  subtitle();
 }
 /* 상세 창을 연 채로 최신 값이 오면 그 창도 새로 그림 */
 function reopenUnit() {
@@ -1018,19 +1036,33 @@ function renderCal() {
 }
 
 /* ── 단지 비교 ── */
-let CMP_BUSY = false, CMP_FAIL = false;
+let CMP_BUSY = false, TREND_BUSY = false;
+const setStats = (html) => ['#tab-price', '#tab-trend', '#tab-people'].forEach(t => { $(t + ' .wrap:not([id])').innerHTML = html; });
+/* 비교 기간(1·2·3년)을 바꿈: 한 번 받은 기간은 저장해 둔 통계를 바로 보여 줌 */
+function pickYears(y) {
+  CMP_YEARS = y;
+  const s = API && SNAPD.d['cmp' + y];
+  SEQ.cmp = (SEQ.cmp || 0) + 1; CMP_BUSY = false;
+  if (!s) { loadCompare(); return; }
+  CMP = s; STALE.cmp = !sameStat(s, 'cmp' + y); renderCompare(true); subtitle();
+  if (STALE.cmp) loadCompare();
+}
 function loadCompare() {
-  const wraps = ['#tab-price', '#tab-trend', '#tab-people'].map(t => $(t + ' .wrap:not([id])')), y = CMP_YEARS, keep = API && CMP && (CMP.years || 1) === y;   // 같은 기간 통계가 보이면 그대로 두고 확인
-  if (!keep) wraps.forEach(w => w.innerHTML = '<p class="lead">통계를 계산하는 중…</p>');
-  CMP_BUSY = true; CMP_FAIL = false;
+  const y = CMP_YEARS, keep = API && CMP && (CMP.years || 1) === y;      // 같은 기간 통계가 보이면 그대로 두고 확인
+  if (!keep) setStats('<p class="lead">통계를 계산하는 중…</p>');
+  CMP_BUSY = true;
   pull('cmp', 'getCompare', y).then(d => {
     CMP_BUSY = false; const q = $('#askQ') ? $('#askQ').value : '', typing = document.activeElement && document.activeElement.id === 'askQ';
-    CMP = d; if (y === 1) snapPut('cmp', d); renderCompare(); subtitle();
-    if (q && $('#askQ')) { $('#askQ').value = q; if (typing) $('#askQ').focus(); }
+    const same = keep && JSON.stringify(CMP) === JSON.stringify(d);
+    CMP = d; if (API) snapPut('cmp' + y, d);
+    if (API && TREND && TREND.ver !== d.ver) STALE.trend = true;          // 저장·수집으로 통계가 바뀌었으면 추이도 다시 받음
+    if (same) { if (!TREND || STALE.trend) loadTrend(); } else renderCompare();
+    subtitle();
+    if (!same && q && $('#askQ')) { $('#askQ').value = q; if (typing) $('#askQ').focus(); }
   }).catch(e => {
-    CMP_BUSY = false; CMP_FAIL = true; subtitle();
-    if (keep) { toast(e.message); return; }
-    wraps.forEach(w => w.innerHTML = '<p>통계를 불러오지 못했습니다: ' + esc(e.message) + '</p>');
+    CMP_BUSY = false; if (keep) STALE.cmp = true; subtitle();
+    if (keep) { if (['price', 'trend', 'people'].some(x => !$('#tab-' + x).hidden)) toast(e.message); return; }
+    setStats('<p>통계를 불러오지 못했습니다: ' + esc(e.message) + '</p>');
   });
 }
 function pairRow(label, c, m, fmt) {
@@ -1193,7 +1225,7 @@ function renderCompare(first) {
   $('#tab-trend .wrap:not([id])').innerHTML = T;
   $('#tab-people .wrap').innerHTML = U;
   const CMP_SEL = s => ['#tab-price', '#tab-trend', '#tab-people'].map(t => t + ' ' + s).join(',');
-  document.querySelectorAll(CMP_SEL('.yrs button[data-y]')).forEach(b => b.onclick = () => { CMP_YEARS = Number(b.dataset.y); loadCompare(); });
+  document.querySelectorAll(CMP_SEL('.yrs button[data-y]')).forEach(b => b.onclick = () => pickYears(Number(b.dataset.y)));
   document.querySelectorAll(CMP_SEL('.pstack i, .bf i')).forEach(el => el.onclick = () => toast(el.title));
   $('#collect').onclick = e => {
     const b = e.currentTarget; b.disabled = true; b.textContent = '수집 중…';
@@ -1210,20 +1242,21 @@ function renderCompare(first) {
   if (askGo) {
     const go = () => { const q = askQ.value.trim(); if (q.length < 2) { toast('질문을 적어 주세요'); askQ.focus(); return; }
       askGo.disabled = true; askQ.disabled = true; askGo.textContent = '답 쓰는 중…';
-      call('askAi', q).then(a => { CMP.ask = a; renderCompare(); })
+      call('askAi', q).then(a => { CMP.ask = a; if (API) snapPut('cmp' + CMP_YEARS, CMP); renderCompare(true); })
         .catch(err => { toast(err.message); askGo.disabled = false; askQ.disabled = false; askGo.textContent = '묻기'; }); };
     askGo.onclick = go;
     askQ.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); go(); } };
     document.querySelectorAll('#tab-trend .askex .chip').forEach(b => b.onclick = () => { askQ.value = b.textContent; go(); });
   }
   if (TREND) renderTrend();
-  if (!first && (!TREND || STALE.trend)) loadTrend();
+  if (!first && (!TREND || STALE.trend) && !TREND_BUSY) loadTrend();
 }
 
 /* 매매가 추이: 우리 동(직접 기록)과 단지 전체(API)의 연도별 평균 꺾은선 + 개별 거래 점 */
 function loadTrend() {
-  pull('trend', 'getPriceTrend').then(d => { TREND = d; snapPut('trend', d); renderTrend(); subtitle(); })
-    .catch(e => { const b = $('#trendBox'); if (TREND) return; if (b) b.innerHTML = '<h3>매매가 추이</h3><p class="lead">불러오지 못했습니다: ' + esc(e.message) + '</p>'; });
+  TREND_BUSY = true;
+  pull('trend', 'getPriceTrend').then(d => { TREND_BUSY = false; TREND = d; snapPut('trend', d); renderTrend(); subtitle(); })
+    .catch(e => { TREND_BUSY = false; const b = $('#trendBox'); if (TREND) { STALE.trend = true; subtitle(); return; } if (b) b.innerHTML = '<h3>매매가 추이</h3><p class="lead">불러오지 못했습니다: ' + esc(e.message) + '</p>'; });
 }
 function renderTrend() {
   const box = $('#trendBox'); if (!box || !TREND) return;
